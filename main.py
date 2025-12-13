@@ -1,4 +1,4 @@
-import yfinance as yf
+import FinanceDataReader as fdr
 import sqlite3
 from datetime import datetime
 import schedule
@@ -9,11 +9,11 @@ from flask import Flask, jsonify, render_template
 # Flask 앱 생성
 app = Flask(__name__)
 
-# 한국 주요 지수
+# 한국 주요 지수 (FinanceDataReader 티커)
 indices = {
-    'KOSPI': '^KS11',      # 코스피
-    'KOSDAQ': '^KQ11',     # 코스닥
-    'KOSPI200': '^KS200',  # 코스피200
+    'KOSPI': 'KS11',       # 코스피
+    'KOSDAQ': 'KQ11',      # 코스닥
+    'KOSPI200': 'KS200',   # 코스피200
 }
 
 def get_db_connection():
@@ -46,11 +46,9 @@ def print_status():
 def collect_and_save():
     """데이터를 수집하고 데이터베이스에 저장하는 함수"""
     
-    # SQLite 데이터베이스 연결
     conn = sqlite3.connect('stock_data.db')
     cursor = conn.cursor()
     
-    # 테이블 생성 (첫 실행 시)
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS indices (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,12 +63,15 @@ def collect_and_save():
     
     for name, ticker in indices.items():
         try:
-            # 지수 데이터 다운로드
-            data = yf.download(ticker, period='1d', progress=False, auto_adjust=True)
+            # FinanceDataReader에서 데이터 다운로드
+            data = fdr.DataReader(ticker, '2025-12-01')
             
-            # 최신 데이터 추출
-            latest = data.iloc[-1]
-            current_price = float(latest['Close'].iloc[0]) if hasattr(latest['Close'], 'iloc') else float(latest['Close'])
+            if data is None or data.empty or len(data) == 0:
+                print(f"  ⚠ {name}: 데이터 없음")
+                continue
+            
+            # 최신 데이터 추출 (Close 컬럼)
+            current_price = float(data['Close'].iloc[-1])
             
             # 데이터베이스에 저장
             cursor.execute('''
@@ -81,9 +82,8 @@ def collect_and_save():
             print(f"  ✓ {name}: {current_price:,.2f}")
             
         except Exception as e:
-            print(f"  ✗ {name} 실패: {str(e)}")
+            print(f"  ✗ {name} 실패: {type(e).__name__}: {str(e)}")
     
-    # 데이터베이스 저장
     conn.commit()
     conn.close()
     
@@ -98,21 +98,17 @@ def run_scheduler():
     print("   - 매 10초마다 현재 상태 출력")
     print("=" * 60)
     
-    # 매 1분마다 데이터 수집
     schedule.every(1).minutes.do(collect_and_save)
-    
-    # 매 10초마다 상태 출력
     schedule.every(10).seconds.do(print_status)
     
-    # 앱 시작 시 바로 한 번 수집
-    print("\n초기 데이터 수집...")
-    collect_and_save()
-    print_status()
-    
-    # 스케줄러 루프
+    print("\n스케줄러 루프 시작...")
     while True:
-        schedule.run_pending()
-        time.sleep(1)  # 1초마다 확인
+        try:
+            schedule.run_pending()
+            time.sleep(1)
+        except Exception as e:
+            print(f"스케줄러 오류: {e}")
+            time.sleep(1)
 
 
 # ============================================================
@@ -130,7 +126,6 @@ def get_indices():
     conn = get_db_connection()
     cursor = conn.cursor()
     
-    # 각 지수별 최신 데이터만 가져오기
     cursor.execute('''
         SELECT name, ticker, price, collected_at
         FROM indices
@@ -192,11 +187,9 @@ def get_stats():
     conn = get_db_connection()
     cursor = conn.cursor()
     
-    # 총 레코드 수
     cursor.execute('SELECT COUNT(*) as count FROM indices')
     total_records = cursor.fetchone()['count']
     
-    # 지수별 레코드 수
     cursor.execute('''
         SELECT name, COUNT(*) as count
         FROM indices
@@ -218,14 +211,19 @@ def get_stats():
 
 if __name__ == '__main__':
     print("=" * 60)
-    print("🚀 통합 주식 지수 모니터링 시스템 시작")
+    print("🚀 한국 주식 지수 모니터링 시스템 (kingo-project)")
     print("=" * 60)
     
-    # 스케줄러를 백그라운드 스레드에서 실행
+    print("\n초기 데이터 수집 중...")
+    try:
+        collect_and_save()
+        print_status()
+    except Exception as e:
+        print(f"초기 데이터 수집 실패: {str(e)}")
+    
     scheduler_thread = threading.Thread(target=run_scheduler, daemon=True)
     scheduler_thread.start()
     
-    # Flask 앱 실행
     print("\n" + "=" * 60)
     print("🌐 Flask 웹 서버 시작")
     print("=" * 60)
@@ -233,4 +231,4 @@ if __name__ == '__main__':
     print("🛑 중지하려면 Ctrl+C 를 누르세요.")
     print("=" * 60)
     
-    app.run(debug=False, host='0.0.0.0', port=5000)
+    app.run(debug=False, host='0.0.0.0', port=5001)
